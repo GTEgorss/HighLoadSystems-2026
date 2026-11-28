@@ -1,0 +1,135 @@
+name: ddia-hw-3
+
+x-kafka: &kafka
+  image: apache/kafka:4.1.1
+  environment: &kafka-env
+    CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    KAFKA_PROCESS_ROLES: broker,controller
+    KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+    KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+    KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+    KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+    KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+    KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+    KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+    KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+    KAFKA_MIN_INSYNC_REPLICAS: 2
+    KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 1000
+    KAFKA_HEAP_OPTS: -Xms256m -Xmx384m
+    KAFKA_LOG_DIRS: /var/lib/kafka/data
+  healthcheck:
+    test: [CMD, /opt/kafka/bin/kafka-broker-api-versions.sh, --bootstrap-server, 'localhost:9092']
+    interval: 5s
+    timeout: 10s
+    retries: 30
+
+x-app: &app
+  build: .
+  image: ddia-hw-3-app:local
+  environment: &app-env
+    BROKERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+    EVENTS_PER_PRODUCER: '${EVENTS_PER_PRODUCER:-300}'
+    USERS_PER_PRODUCER: '6'
+    RATE: '${RATE:-5}'
+    KEY_MODE: '${KEY_MODE:-user_id}'
+    PROCESSING_DELAY_MS: '${PROCESSING_DELAY_MS:-50}'
+    GITHUB_LOGIN: GTEgorss
+  volumes: [db-secret:/run/db:ro]
+  stop_grace_period: 75s
+  depends_on:
+    init-topics: {condition: service_completed_successfully}
+    postgres: {condition: service_healthy}
+
+services:
+  kafka-1:
+    <<: *kafka
+    hostname: kafka-1
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:9092,EXTERNAL://localhost:19092
+    ports: ['127.0.0.1:19092:9094']
+    volumes: [kafka-1-data:/var/lib/kafka/data]
+  kafka-2:
+    <<: *kafka
+    hostname: kafka-2
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092,EXTERNAL://localhost:29092
+    ports: ['127.0.0.1:29092:9094']
+    volumes: [kafka-2-data:/var/lib/kafka/data]
+  kafka-3:
+    <<: *kafka
+    hostname: kafka-3
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:9092,EXTERNAL://localhost:39092
+    ports: ['127.0.0.1:39092:9094']
+    volumes: [kafka-3-data:/var/lib/kafka/data]
+  init-topics:
+    image: apache/kafka:4.1.1
+    depends_on:
+      kafka-1: {condition: service_healthy}
+      kafka-2: {condition: service_healthy}
+      kafka-3: {condition: service_healthy}
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:9092 --create --if-not-exists --topic events --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:9092 --create --if-not-exists --topic events.dlt --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+  init-secret:
+    image: python:3.13.9-slim-bookworm
+    command: [python, -c, 'from pathlib import Path; import secrets; p=Path("/run/db/password"); p.write_text(secrets.token_urlsafe(32)) if not p.exists() else None; p.chmod(0o444)']
+    volumes: [db-secret:/run/db]
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_USER: events
+      POSTGRES_DB: events
+      POSTGRES_PASSWORD_FILE: /run/db/password
+    volumes:
+      - db-secret:/run/db:ro
+      - postgres-data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    depends_on:
+      init-secret: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, pg_isready, -U, events]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  producer-1:
+    <<: *app
+    command: [python, app.py, producer]
+    environment: {<<: *app-env, POD: p1}
+  producer-2:
+    <<: *app
+    command: [python, app.py, producer]
+    environment: {<<: *app-env, POD: p2}
+  producer-3:
+    <<: *app
+    command: [python, app.py, producer]
+    environment: {<<: *app-env, POD: p3}
+  consumer-1:
+    <<: *app
+    environment: {<<: *app-env, POD: c1}
+  consumer-2:
+    <<: *app
+    environment: {<<: *app-env, POD: c2}
+  consumer-3:
+    <<: *app
+    environment: {<<: *app-env, POD: c3}
+  verify:
+    <<: *app
+    command: [python, verify.py]
+    profiles: [tools]
+
+volumes:
+  kafka-1-data:
+  kafka-2-data:
+  kafka-3-data:
+  postgres-data:
+  db-secret:
