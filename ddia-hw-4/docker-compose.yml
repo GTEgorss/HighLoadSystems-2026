@@ -1,0 +1,107 @@
+name: ddia-hw-4
+
+x-hadoop: &hadoop
+  image: apache/hadoop:3.4.2
+  platform: linux/amd64
+  user: root
+  entrypoint: []
+  environment:
+    HADOOP_HEAPSIZE_MAX: 768m
+  volumes:
+    - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+    - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+    - ./hadoop:/lab:ro
+
+x-datanode: &datanode
+  <<: *hadoop
+  command: [hdfs, datanode]
+  depends_on:
+    namenode:
+      condition: service_healthy
+
+services:
+  namenode:
+    <<: *hadoop
+    hostname: namenode
+    command: [bash, /lab/namenode.sh]
+    volumes:
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - ./hadoop:/lab:ro
+      - hdfs-name:/hdfs/name
+    healthcheck:
+      test: [CMD, hdfs, dfsadmin, -safemode, get]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  datanode-1:
+    <<: *datanode
+    hostname: datanode-1
+    volumes:
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - hdfs-data-1:/hdfs/data
+
+  datanode-2:
+    <<: *datanode
+    hostname: datanode-2
+    volumes:
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - hdfs-data-2:/hdfs/data
+
+  datanode-3:
+    <<: *datanode
+    hostname: datanode-3
+    volumes:
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - hdfs-data-3:/hdfs/data
+
+  hdfs-init:
+    <<: *hadoop
+    depends_on:
+      namenode:
+        condition: service_healthy
+      datanode-1:
+        condition: service_started
+      datanode-2:
+        condition: service_started
+      datanode-3:
+        condition: service_started
+    command: [timeout, '240', bash, /lab/seed.sh]
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8.12.129
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-hw4-admin-local}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+      - ./clickhouse/queries:/queries:ro
+
+  redis:
+    image: redis:7.4.7-alpine
+    command: [redis-server, /etc/redis/redis.conf]
+    volumes:
+      - redis-data:/data
+      - ./redis/redis.conf:/etc/redis/redis.conf:ro
+      - ./redis/load.sh:/load.sh:ro
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  hdfs-name:
+  hdfs-data-1:
+  hdfs-data-2:
+  hdfs-data-3:
+  clickhouse-data:
+  redis-data:
